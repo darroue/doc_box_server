@@ -53,6 +53,28 @@ module DocBox
     end
 
     resource :document do
+      params do
+        requires :file, type: File, allow_blank: false
+        optional :schema, type: String
+      end
+      desc 'Transcribes a PDF, JPEG or PNG via Claude and returns {text, language, uncertain}; pages ' \
+           'in `text` start with a `--- page N ---` line. With `schema` (a JSON Schema object as a ' \
+           'string) the response also has `data` shaped by it, null for fields not in the document'
+      post :extract do
+        file = declared(params)[:file][:tempfile]
+        schema = Document::ExtractService.parse_schema(declared(params)[:schema])
+
+        Document::ExtractService.new(file.path, schema: schema).call
+      rescue Document::ExtractService::InvalidInputError => e
+        error!(e.message, 400)
+      rescue Document::ExtractService::NotConfiguredError => e
+        error!(e.message, 503)
+      rescue Document::ExtractService::ModelError => e
+        error!(e.message, 502)
+      ensure
+        file&.close!
+      end
+
       resource :odt do
         params do
           requires :data, type: Hash, allow_blank: false
