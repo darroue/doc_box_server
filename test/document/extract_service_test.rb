@@ -10,23 +10,37 @@ module Document
     PDF_PATH = File.expand_path('../fixtures/two_page_template.pdf', __dir__)
     PNG_BYTES = "\x89PNG\r\n\x1A\n".b + ("\x00".b * 16)
 
-    Message = Struct.new(:stop_reason, :content)
-    Block = Struct.new(:type, :name, :input)
+    Response = Struct.new(:finish_reason, :content) do
+      def parsed = JSON.parse(content)
+    end
 
-    # Stands in for Anthropic::Client: records every request and returns a
-    # canned message (or raises a canned error).
-    class FakeClient
-      attr_reader :requests
+    # Stands in for RubyLLM::Chat: records what the service configures and
+    # asks, and returns a canned response (or raises a canned error).
+    class FakeChat
+      attr_reader :instructions, :schema, :max_tokens, :asks
 
       def initialize(response)
         @response = response
-        @requests = []
+        @asks = []
       end
 
-      def messages = self
+      def with_instructions(instructions)
+        @instructions = instructions
+        self
+      end
 
-      def create(params)
-        @requests << params
+      def with_schema(schema)
+        @schema = schema
+        self
+      end
+
+      def with_max_output_tokens(max_tokens)
+        @max_tokens = max_tokens
+        self
+      end
+
+      def ask(message, with:)
+        @asks << { message: message, attachment: with }
         raise @response if @response.is_a?(Exception)
 
         @response
@@ -42,56 +56,54 @@ module Document
     end
 
     def test_png_without_schema
-      client = FakeClient.new(tool_message(text: "--- page 1 ---\nHello", language: 'en', uncertain: []))
+      chat = FakeChat.new(json_response(text: "--- page 1 ---\nHello", language: 'en', uncertain: []))
 
-      result = ExtractService.new(file(PNG_BYTES, 'scan.png'), client: client).call
+      result = ExtractService.new(file(PNG_BYTES, 'scan.png'), chat: chat).call
 
       assert_equal({ 'text' => "--- page 1 ---\nHello", 'language' => 'en', 'uncertain' => [] }, result)
-      request = client.requests.fetch(0)
-      block = request[:messages][0][:content][0]
-      assert_equal 'image', block[:type]
-      assert_equal 'image/png', block[:source][:media_type]
-      assert_equal expected_model, request[:model]
-      tool = request[:tools].fetch(0)
-      assert_equal({ type: 'tool', name: tool[:name] }, request[:tool_choice])
-      refute tool[:input_schema][:properties].key?(:data)
-      refute_includes tool[:input_schema][:required], 'data'
+      attachment = chat.asks.fetch(0)[:attachment]
+      assert_predicate attachment, :image?
+      assert_equal 'image/png', attachment.mime_type
+      assert_equal ExtractService::SYSTEM_PROMPT, chat.instructions
+      assert_equal ExtractService::MAX_TOKENS, chat.max_tokens
+      refute chat.schema[:properties].key?(:data)
+      refute_includes chat.schema[:required], 'data'
     end
 
     def test_pdf_with_schema_returns_data
       schema = { 'type' => 'object', 'properties' => { 'total' => { 'type' => %w[number null] } } }
-      client = FakeClient.new(tool_message(text: '--- page 1 ---', language: 'cs', uncertain: ['x'], data: { total: nil }))
+      chat = FakeChat.new(json_response(text: '--- page 1 ---', language: 'cs', uncertain: ['x'], data: { total: nil }))
 
-      result = ExtractService.new(PDF_PATH, schema: schema, client: client).call
+      result = ExtractService.new(PDF_PATH, schema: schema, chat: chat).call
 
       assert_equal({ 'total' => nil }, result['data'])
       assert_equal ['x'], result['uncertain']
-      request = client.requests.fetch(0)
-      block = request[:messages][0][:content][0]
-      assert_equal 'document', block[:type]
-      assert_equal 'application/pdf', block[:source][:media_type]
-      input_schema = request[:tools][0][:input_schema]
-      assert_same schema, input_schema[:properties][:data]
-      assert_includes input_schema[:required], 'data'
+      attachment = chat.asks.fetch(0)[:attachment]
+      assert_predicate attachment, :pdf?
+      assert_equal 'application/pdf', attachment.mime_type
+      assert_same schema, chat.schema[:properties][:data]
+      assert_includes chat.schema[:required], 'data'
     end
 
-    def test_model_from_env
-      with_env('ANTHROPIC_MODEL' => 'claude-test-model') do
-        client = FakeClient.new(tool_message(text: '', language: 'en', uncertain: []))
-        ExtractService.new(file(PNG_BYTES, 'a.png'), client: client).call
-
-        assert_equal 'claude-test-model', client.requests[0][:model]
+    def test_default_chat_uses_model_from_env_or_default
+      with_env('ANTHROPIC_API_KEY' => 'test-key', 'ANTHROPIC_MODEL' => nil) do
+        assert_equal 'claude-haiku-5-5', default_chat.model.id
+      end
+      with_env('ANTHROPIC_API_KEY' => 'test-key', 'ANTHROPIC_MODEL' => 'claude-test-model') do
+        chat = default_chat
+        assert_equal 'claude-test-model', chat.model.id
+        assert_equal :anthropic, chat.model.provider.to_sym
       end
     end
 
     def test_unsupported_file_type_is_rejected_without_calling_model
-      client = FakeClient.new(tool_message(text: '', language: 'en', uncertain: []))
+      chat = FakeChat.new(json_response(text: '', language: 'en', uncertain: []))
 
       error = assert_raises(ExtractService::InvalidInputError) do
-        ExtractService.new(file('just some text', 'scan.pdf'), client: client).call
+        ExtractService.new(file('just some text', 'scan.pdf'), chat: chat).call
       end
       assert_match(/unsupported file type/, error.message)
-      assert_empty client.requests
+      assert_empty chat.asks
     end
 
     def test_invalid_or_non_object_schema_json_is_rejected
@@ -102,14 +114,14 @@ module Document
     end
 
     def test_non_object_schema_is_rejected_without_calling_model
-      client = FakeClient.new(tool_message(text: '', language: 'en', uncertain: []))
+      chat = FakeChat.new(json_response(text: '', language: 'en', uncertain: []))
 
       [[], { 'type' => 'array' }].each do |schema|
         assert_raises(ExtractService::InvalidInputError) do
-          ExtractService.new(PDF_PATH, schema: schema, client: client).call
+          ExtractService.new(PDF_PATH, schema: schema, chat: chat).call
         end
       end
-      assert_empty client.requests
+      assert_empty chat.asks
     end
 
     def test_missing_api_key_raises_not_configured
@@ -119,50 +131,49 @@ module Document
       end
     end
 
-    def test_api_error_becomes_model_error
-      [Anthropic::Errors::APITimeoutError.new(url: nil, request: nil),
-       Anthropic::Errors::APIConnectionError.new(url: nil, request: nil)].each do |api_error|
-        client = FakeClient.new(api_error)
+    def test_ruby_llm_error_becomes_model_error
+      [RubyLLM::ConnectionError.new('timed out'), RubyLLM::RateLimitError.new('slow down')].each do |llm_error|
+        chat = FakeChat.new(llm_error)
 
-        assert_raises(ExtractService::ModelError) { ExtractService.new(PDF_PATH, client: client).call }
+        error = assert_raises(ExtractService::ModelError) { ExtractService.new(PDF_PATH, chat: chat).call }
+        refute_match(/timed out|slow down/, error.message)
       end
     end
 
     def test_refusal_and_max_tokens_become_model_error
-      %i[refusal max_tokens].each do |stop_reason|
-        client = FakeClient.new(Message.new(stop_reason, []))
+      %i[content_filter max_tokens].each do |finish_reason|
+        chat = FakeChat.new(Response.new(finish_reason, '{}'))
 
-        error = assert_raises(ExtractService::ModelError) { ExtractService.new(PDF_PATH, client: client).call }
-        assert_match(/#{stop_reason}/, error.message)
+        error = assert_raises(ExtractService::ModelError) { ExtractService.new(PDF_PATH, chat: chat).call }
+        assert_match(/#{finish_reason}/, error.message)
       end
     end
 
-    def test_incomplete_tool_input_becomes_model_error
-      [{ language: 'en', uncertain: [] }, { text: 'a', language: 'en', uncertain: 'no' }].each do |input|
-        client = FakeClient.new(tool_message(**input))
+    def test_incomplete_or_invalid_output_becomes_model_error
+      ['{"language":"en","uncertain":[]}', '{"text":"a","language":"en","uncertain":"no"}', 'not json', '[]']
+        .each do |content|
+        chat = FakeChat.new(Response.new(:stop, content))
 
-        assert_raises(ExtractService::ModelError) { ExtractService.new(PDF_PATH, client: client).call }
+        assert_raises(ExtractService::ModelError) { ExtractService.new(PDF_PATH, chat: chat).call }
       end
     end
 
     def test_missing_data_with_schema_becomes_model_error
-      client = FakeClient.new(tool_message(text: 'a', language: 'en', uncertain: []))
+      chat = FakeChat.new(json_response(text: 'a', language: 'en', uncertain: []))
 
       assert_raises(ExtractService::ModelError) do
-        ExtractService.new(PDF_PATH, schema: { 'type' => 'object' }, client: client).call
+        ExtractService.new(PDF_PATH, schema: { 'type' => 'object' }, chat: chat).call
       end
-    end
-
-    def test_missing_tool_use_block_becomes_model_error
-      client = FakeClient.new(Message.new(:tool_use, [Block.new(:text, nil, nil)]))
-
-      assert_raises(ExtractService::ModelError) { ExtractService.new(PDF_PATH, client: client).call }
     end
 
     private
 
-    def tool_message(**input)
-      Message.new(:tool_use, [Block.new(:tool_use, ExtractService::TOOL_NAME, input)])
+    def json_response(**output)
+      Response.new(:stop, JSON.generate(output))
+    end
+
+    def default_chat
+      ExtractService.new(PDF_PATH).send(:chat)
     end
 
     def file(content, name)
@@ -172,11 +183,6 @@ module Document
       tempfile.flush
       @files << tempfile
       tempfile.path
-    end
-
-    def expected_model
-      model = ENV.fetch('ANTHROPIC_MODEL', '')
-      model.empty? ? 'claude-haiku-5-5' : model
     end
 
     def with_env(vars)

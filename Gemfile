@@ -10,7 +10,7 @@ gem 'pdf-reader'
 gem 'puma'
 gem 'rqrcode'
 gem 'rubyzip'
-gem 'anthropic'
+gem 'ruby_llm'
 
 group :development do
   gem 'byebug'

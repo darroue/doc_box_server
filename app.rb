@@ -64,6 +64,7 @@ module DocBox
         file = declared(params)[:file][:tempfile]
         schema = Document::ExtractService.parse_schema(declared(params)[:schema])
 
+        status 200
         Document::ExtractService.new(file.path, schema: schema).call
       rescue Document::ExtractService::InvalidInputError => e
         error!(e.message, 400)

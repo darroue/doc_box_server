@@ -1,18 +1,17 @@
 # frozen_string_literal: true
 
-require 'anthropic'
-require 'base64'
 require 'json'
+require 'logger'
+require 'ruby_llm'
 
 module Document
-  # Sends a PDF/JPEG/PNG straight to Claude (vision) and returns a faithful
-  # transcription, plus structured `data` shaped by the caller's JSON schema.
-  # The structured output comes from a forced tool call whose input_schema
-  # embeds that schema under `data`.
+  # Sends a PDF/JPEG/PNG straight to Claude (vision) through RubyLLM and
+  # returns a faithful transcription, plus structured `data` shaped by the
+  # caller's JSON schema. The answer is a structured output whose schema
+  # embeds the caller's schema under `data`.
   class ExtractService
     DEFAULT_MODEL = 'claude-haiku-5-5'
     MAX_TOKENS = 16_000
-    TOOL_NAME = 'record_extraction'
     SCHEMA_ERROR = 'schema must be a JSON Schema object with "type": "object"'
 
     MEDIA_TYPES = {
@@ -22,7 +21,7 @@ module Document
     }.freeze
 
     SYSTEM_PROMPT = <<~PROMPT
-      You transcribe documents. Record the result with the #{TOOL_NAME} tool.
+      You transcribe documents. Answer with JSON matching the given schema.
 
       Rules for `text`:
       - Transcribe every page completely and faithfully, word for word. Do not summarize, do not classify the document type, do not add or guess content that is not in the document.
@@ -34,7 +33,7 @@ module Document
 
       Rules for `language`: the ISO 639-1 code of the document's main language (e.g. "cs", "en").
 
-      Rules for `data` (only when the tool asks for it): take values only from the document. A field that is not in the document or is illegible is null.
+      Rules for `data` (only when the schema asks for it): take values only from the document. A field that is not in the document or is illegible is null.
     PROMPT
 
     class InvalidInputError < StandardError; end
@@ -58,18 +57,18 @@ module Document
       schema.is_a?(Hash) && schema['type'] == 'object'
     end
 
-    def initialize(file_path, schema: nil, client: nil)
+    def initialize(file_path, schema: nil, chat: nil)
       @file_path = file_path
       @schema = schema
-      @client = client
+      @chat = chat
     end
 
     def call
       media_type = detect_media_type
       validate_schema!
-      message = request(media_type)
+      response = request(media_type)
 
-      tool_input(message)
+      result(response)
     end
 
     private
@@ -88,12 +87,19 @@ module Document
       raise InvalidInputError, SCHEMA_ERROR
     end
 
-    def client
-      @client ||= begin
+    def chat
+      @chat ||= begin
         api_key = ENV.fetch('ANTHROPIC_API_KEY', '')
         raise NotConfiguredError, 'ANTHROPIC_API_KEY is not configured' if api_key.empty?
 
-        Anthropic::Client.new(api_key: api_key)
+        context = RubyLLM.context do |config|
+          config.anthropic_api_key = api_key
+          # Documents hold personal data: keep them out of logs and out of
+          # Anthropic's file storage (RubyLLM uploads large files by default).
+          config.logger = Logger.new(nil)
+          config.auto_upload_large_files = false
+        end
+        context.chat(model: model, provider: :anthropic, assume_model_exists: true)
       end
     end
 
@@ -103,26 +109,15 @@ module Document
     end
 
     def request(media_type)
-      client.messages.create(
-        model: model,
-        max_tokens: MAX_TOKENS,
-        system: SYSTEM_PROMPT,
-        messages: [{ role: 'user', content: [file_block(media_type), { type: 'text', text: 'Transcribe this document.' }] }],
-        tools: [{ name: TOOL_NAME, description: 'Records the transcription of the document.', input_schema: input_schema }],
-        tool_choice: { type: 'tool', name: TOOL_NAME }
-      )
-    rescue Anthropic::Errors::APIError => e
+      chat.with_instructions(SYSTEM_PROMPT)
+          .with_schema(output_schema)
+          .with_max_output_tokens(MAX_TOKENS)
+          .ask('Transcribe this document.', with: RubyLLM::Attachment.new(@file_path, mime_type: media_type))
+    rescue RubyLLM::Error => e
       raise ModelError, "model request failed (#{e.class.name})"
     end
 
-    def file_block(media_type)
-      {
-        type: media_type == 'application/pdf' ? 'document' : 'image',
-        source: { type: 'base64', media_type: media_type, data: Base64.strict_encode64(File.binread(@file_path)) }
-      }
-    end
-
-    def input_schema
+    def output_schema
       properties = {
         text: { type: 'string' },
         language: { type: 'string' },
@@ -134,28 +129,30 @@ module Document
         required << 'data'
       end
 
-      { type: 'object', properties: properties, required: required }
+      { type: 'object', properties: properties, required: required, additionalProperties: false }
     end
 
-    def tool_input(message)
-      raise ModelError, "model stopped with stop_reason #{message.stop_reason}" unless message.stop_reason.to_s == 'tool_use'
+    def result(response)
+      raise ModelError, "model stopped with finish_reason #{response.finish_reason}" unless response.finish_reason == :stop
 
-      block = message.content.find { |b| b.type.to_s == 'tool_use' && b.name == TOOL_NAME }
-      raise ModelError, 'model returned no tool_use block' unless block
+      output = parse(response)
+      raise ModelError, 'model returned an incomplete result' unless valid_output?(output)
 
-      # The SDK hands input over with symbol keys; normalize to string keys.
-      input = JSON.parse(JSON.generate(block.input))
-      raise ModelError, 'model returned an incomplete result' unless valid_input?(input)
-
-      input.slice('text', 'language', 'uncertain', *('data' if @schema))
+      output.slice('text', 'language', 'uncertain', *('data' if @schema))
     end
 
-    def valid_input?(input)
-      return false unless input.is_a?(Hash)
-      return false unless input['text'].is_a?(String) && input['language'].is_a?(String)
-      return false unless input['uncertain'].is_a?(Array) && input['uncertain'].all?(String)
+    def parse(response)
+      response.parsed
+    rescue JSON::ParserError
+      raise ModelError, 'model returned invalid JSON'
+    end
 
-      @schema.nil? || input['data'].is_a?(Hash)
+    def valid_output?(output)
+      return false unless output.is_a?(Hash)
+      return false unless output['text'].is_a?(String) && output['language'].is_a?(String)
+      return false unless output['uncertain'].is_a?(Array) && output['uncertain'].all?(String)
+
+      @schema.nil? || output['data'].is_a?(Hash)
     end
   end
 end

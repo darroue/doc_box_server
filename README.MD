@@ -19,12 +19,12 @@ All endpoints live under `/api/v1`:
 
 ## Text and data extraction
 
-`POST /api/v1/document/extract` (multipart form) sends the document to the Anthropic API (Claude vision) and returns its transcription. **The document content leaves the server and is processed by Anthropic.**
+`POST /api/v1/document/extract` (multipart form) sends the document to the Anthropic API (Claude vision, through [RubyLLM](https://rubyllm.com)) and returns its transcription. **The document content leaves the server and is processed by Anthropic.**
 
 Parameters:
 
 * `file` (required) - a PDF, JPEG or PNG. The type is detected from the file's first bytes, not from its name or `Content-Type`.
-* `schema` (optional) - a JSON Schema object as a JSON string, with `"type": "object"` at the top level. Only that is checked; the schema is not validated further.
+* `schema` (optional) - a JSON Schema object as a JSON string, with `"type": "object"` at the top level. Only that is checked; the schema is not validated further. It is sent as an Anthropic structured output, so it must fit the JSON Schema subset that API supports (objects may need `"additionalProperties": false`); a schema the API rejects ends in `502`.
 
 Response (200):
 
