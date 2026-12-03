@@ -53,8 +53,6 @@ Environment variables:
 * `ANTHROPIC_API_KEY` - required for this endpoint only; the rest of the API works without it
 * `ANTHROPIC_MODEL` - optional, defaults to `claude-haiku-5-5`
 
-`docker-compose.yml` passes both from the host environment.
-
 ## Running
 
 ```sh
