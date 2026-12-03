@@ -38,7 +38,8 @@ class ExtractEndpointTest < Minitest::Test
 
       [{ 'file' => upload(text_file.path) },
        { 'file' => upload(PDF_PATH), 'schema' => '{not json' },
-       { 'file' => upload(PDF_PATH), 'schema' => '[]' }].each do |params|
+       { 'file' => upload(PDF_PATH), 'schema' => '[]' },
+       { 'file' => upload(PDF_PATH), 'schema' => 'null' }].each do |params|
         response = post(PATH, params)
 
         assert_equal 400, response.status

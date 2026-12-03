@@ -13,6 +13,7 @@ module Document
     DEFAULT_MODEL = 'claude-haiku-5-5'
     MAX_TOKENS = 16_000
     TOOL_NAME = 'record_extraction'
+    SCHEMA_ERROR = 'schema must be a JSON Schema object with "type": "object"'
 
     MEDIA_TYPES = {
       '%PDF-'.b => 'application/pdf',
@@ -40,13 +41,21 @@ module Document
     class NotConfiguredError < StandardError; end
     class ModelError < StandardError; end
 
-    # Parses the `schema` request param; nil stays nil.
+    # Parses the `schema` request param; a missing param stays nil, but a
+    # parsed JSON `null` (or any non-object) is rejected.
     def self.parse_schema(json)
       return if json.nil?
 
-      JSON.parse(json)
+      schema = JSON.parse(json)
+      raise InvalidInputError, SCHEMA_ERROR unless object_schema?(schema)
+
+      schema
     rescue JSON::ParserError
       raise InvalidInputError, 'schema is not valid JSON'
+    end
+
+    def self.object_schema?(schema)
+      schema.is_a?(Hash) && schema['type'] == 'object'
     end
 
     def initialize(file_path, schema: nil, client: nil)
@@ -74,9 +83,9 @@ module Document
 
     def validate_schema!
       return if @schema.nil?
-      return if @schema.is_a?(Hash) && @schema['type'] == 'object'
+      return if self.class.object_schema?(@schema)
 
-      raise InvalidInputError, 'schema must be a JSON Schema object with "type": "object"'
+      raise InvalidInputError, SCHEMA_ERROR
     end
 
     def client

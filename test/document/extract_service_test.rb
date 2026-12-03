@@ -94,14 +94,17 @@ module Document
       assert_empty client.requests
     end
 
-    def test_invalid_schema_json_is_rejected
-      assert_raises(ExtractService::InvalidInputError) { ExtractService.parse_schema('{not json') }
+    def test_invalid_or_non_object_schema_json_is_rejected
+      ['{not json', '[]', 'null', '{"type":"array"}'].each do |json|
+        assert_raises(ExtractService::InvalidInputError) { ExtractService.parse_schema(json) }
+      end
+      assert_nil ExtractService.parse_schema(nil)
     end
 
     def test_non_object_schema_is_rejected_without_calling_model
       client = FakeClient.new(tool_message(text: '', language: 'en', uncertain: []))
 
-      [ExtractService.parse_schema('[]'), { 'type' => 'array' }].each do |schema|
+      [[], { 'type' => 'array' }].each do |schema|
         assert_raises(ExtractService::InvalidInputError) do
           ExtractService.new(PDF_PATH, schema: schema, client: client).call
         end
