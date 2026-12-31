@@ -14,7 +14,7 @@ All endpoints live under `/api/v1`:
 * `POST /document/pdf/fields` - extract AcroForm text fields (name, page, rect) from a PDF template
 * `POST /document/pdf/fill` - fill AcroForm fields and/or stamp text and image overlays, optionally flatten
 * `POST /document/pdf/preview` - rasterize a PDF page to PNG
-* `POST /qrcode/payment` - generate a payment QR code (PNG)
+* `POST /qrcode/payment` - generate a payment QR code (PNG); `amount` takes up to 7 integer digits and at most 2 decimals with a dot, as a number or a string
 * `POST /qrcode/text` - generate a QR code (PNG) from arbitrary text
 
 ## Text and data extraction
