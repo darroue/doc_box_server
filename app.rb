@@ -34,7 +34,7 @@ module DocBox
         requires :variable_symbol, type: Integer, regexp: /^\d{0,10}$/
         requires :specific_symbol, type: Integer, regexp: /^\d{0,10}$/
         requires :constant_symbol, type: Integer, regexp: /^\d{0,10}$/
-        requires :amount, type: Integer, allow_blank: false, regexp: /^\d{1,7}(\.\d{1,2}){0,1}$/
+        requires :amount, type: String, allow_blank: false, regexp: /\A\d{1,7}(\.\d{1,2}){0,1}\z/
         requires :message, type: String, regexp: %r{^[A-Z0-9\s\-$%*+-.,/:]{0,60}$}
         requires :currency, type: String, default: 'CZK', allow_blank: false, regexp: /^[A-Z]{3}$/
         requires :payment_date, type: Integer, regexp: /^\d{8}$/

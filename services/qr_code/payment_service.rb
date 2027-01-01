@@ -8,7 +8,7 @@ module QrCode
         "X-VS": variable_symbol,
         "X-SS": specific_symbol,
         "X-KS": constant_symbol,
-        AM: amount,
+        AM: amount.sub(/\.0+\z/, ''),
         MSG: message,
         DT: payment_date,
         CC: currency
